@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "audio-vae-training"
+version = "0.1.0"
+description = "WAV ingestion, VAE training, and latent-space clustering framework."
+readme = "docs/README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "SQLAlchemy>=2.0",
+    "psycopg[binary]>=3.1",
+    "torch>=2.2",
+    "scikit-learn>=1.4",
+    "torchaudio>=2.11.0",
+    "optuna>=4.9.0",
+]
+
+[project.scripts]
+audio-vae-training = "cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["src/tests"]
+pythonpath = ["src"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["data_manip*", "database*", "ml*", "nn*"]
+
+[tool.setuptools]
+py-modules = ["cli", "pipeline"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
