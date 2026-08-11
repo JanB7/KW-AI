@@ -1,11 +1,13 @@
 """Behavior tests for deterministic stereo WAV ingestion."""
 
 from pathlib import Path
+import shutil
 from subprocess import CompletedProcess
 import wave
 
 import numpy as np
 import pytest
+from scipy.io import wavfile
 
 from data_manip.preprocessor import AudioPreprocessor
 from data_manip.wav_reader import WavReader
@@ -19,6 +21,12 @@ def write_stereo_wav(path: Path, samples: list[list[int]]) -> Path:
         output.setsampwidth(2)
         output.setframerate(8_000)
         output.writeframes(np.array(samples, dtype="<i2").tobytes())
+    return path
+
+
+def write_float_wav(path: Path) -> Path:
+    """Write IEEE-float WAV data and return its path."""
+    wavfile.write(path, 8_000, np.zeros((1, 2), dtype=np.float32))
     return path
 
 
@@ -40,6 +48,7 @@ def test_discover_is_recursive_and_sorted(reader: WavReader, tmp_path: Path) -> 
     ]
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 def test_read_decodes_pcm16_stereo_with_ffmpeg(reader: WavReader, tmp_path: Path) -> None:
     """PCM16 stereo is decoded to channel-first float32 samples by FFmpeg."""
     path = write_stereo_wav(tmp_path / "sample.wav", [[1, 3], [3, 1]])
@@ -76,8 +85,24 @@ def test_read_rejects_mono_wav(reader: WavReader, tmp_path: Path) -> None:
         reader.read(path)
 
 
+def test_header_reads_wav_metadata_with_scipy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SciPy provides the sample rate and frame count for valid WAV inputs."""
+    path = tmp_path / "sample.wav"
+    calls = []
+    monkeypatch.setattr(
+        "data_manip.wav_reader.wavfile.read",
+        lambda input_path: calls.append(input_path)
+        or (8_000, np.zeros((3, 2), dtype=np.float32)),
+    )
+
+    assert WavReader._header(path) == (8_000, 3)
+    assert calls == [path]
+
+
 def test_read_drops_extra_channels_and_keeps_the_first_stereo_pair(
-    reader: WavReader, tmp_path: Path
+    reader: WavReader, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Multichannel input preserves sensors one/two without a downmix."""
     path = tmp_path / "three-channel.wav"
@@ -87,48 +112,47 @@ def test_read_drops_extra_channels_and_keeps_the_first_stereo_pair(
         output.setframerate(8_000)
         output.writeframes(np.array([[1, 2, 30], [3, 4, 40]], dtype="<i2").tobytes())
 
+    decoded = np.array([[1, 2], [3, 4]], dtype="<f4").tobytes()
+    calls = []
+    monkeypatch.setattr(
+        "data_manip.wav_reader.subprocess.run",
+        lambda args, **kwargs: calls.append(args)
+        or CompletedProcess(args=[], returncode=0, stdout=decoded, stderr=b""),
+    )
+
     sample = reader.read(path)
 
+    assert "-filter:a" in calls[0]
+    assert "pan=stereo|c0=c0|c1=c1" in calls[0]
     np.testing.assert_allclose(
         sample.samples[:, :2],
-        np.array([[1, 3], [2, 4]], dtype=np.float32) / 32768,
+        np.array([[1, 3], [2, 4]], dtype=np.float32),
         rtol=1e-5,
         atol=1e-8,
     )
 
 
-def test_read_rejects_compressed_wav_header(
-    reader: WavReader, monkeypatch: pytest.MonkeyPatch
+def test_read_accepts_float_wav_and_returns_float32_samples(
+    reader: WavReader, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Compressed WAV headers are rejected before FFmpeg is invoked."""
-    class CompressedWave:
-        def __enter__(self) -> "CompressedWave":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def getnchannels(self) -> int:
-            return 2
-
-        def getsampwidth(self) -> int:
-            return 2
-
-        def getframerate(self) -> int:
-            return 8_000
-
-        def getnframes(self) -> int:
-            return 1
-
-        def getcomptype(self) -> str:
-            return "ULAW"
-
+    """IEEE-float WAVs are left to FFmpeg and still normalized as float32."""
+    path = write_float_wav(tmp_path / "float.wav")
     monkeypatch.setattr(
-        "data_manip.wav_reader.wave.open", lambda *args: CompressedWave()
+        "data_manip.wav_reader.subprocess.run",
+        lambda *args, **kwargs: CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=np.array([[0.25, -0.5]], dtype="<f4").tobytes(),
+            stderr=b"",
+        ),
     )
 
-    with pytest.raises(ValueError, match="uncompressed PCM"):
-        reader.read(Path("compressed.wav"))
+    sample = reader.read(path)
+
+    assert sample.samples.dtype == np.float32
+    np.testing.assert_allclose(
+        sample.samples[:, 0], np.array([0.25, -0.5], dtype=np.float32)
+    )
 
 
 def test_read_reports_ffmpeg_decoding_failure(

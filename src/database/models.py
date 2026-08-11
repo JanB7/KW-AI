@@ -29,26 +29,28 @@ class AudioFile(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
-    cluster_assignments: Mapped[list["ClusterAssignment"]] = relationship(
-        back_populates="audio_file"
-    )
-    condition_metadata: Mapped["ConditionMetadata | None"] = relationship(
+    physics_context: Mapped["PhysicsContext | None"] = relationship(
         back_populates="audio_file", cascade="all, delete-orphan", uselist=False
     )
 
 
-class ConditionMetadata(Base):
-    """Ordered numeric conditioning values and one file-level defect label."""
+class PhysicsContext(Base):
+    """Derived propagation context for one complete audio acquisition."""
 
-    __tablename__ = "condition_metadata"
+    __tablename__ = "physics_contexts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     audio_file_id: Mapped[int] = mapped_column(
         ForeignKey("audio_files.id"), nullable=False, unique=True
     )
-    condition_values: Mapped[list[float]] = mapped_column(JSON, nullable=False)
-    defect_type: Mapped[str] = mapped_column(String(255), nullable=False)
-    audio_file: Mapped[AudioFile] = relationship(back_populates="condition_metadata")
+    sensor_distance_m: Mapped[float] = mapped_column(nullable=False)
+    diameter_mm: Mapped[float] = mapped_column(nullable=False)
+    thickness_mm: Mapped[float] = mapped_column(nullable=False)
+    tau_hat_seconds: Mapped[float] = mapped_column(nullable=False)
+    modal_bands_hz: Mapped[list[list[float]]] = mapped_column(JSON, nullable=False)
+    modal_delta_a_db: Mapped[list[float]] = mapped_column(JSON, nullable=False)
+    modal_coherence: Mapped[list[float]] = mapped_column(JSON, nullable=False)
+    audio_file: Mapped[AudioFile] = relationship(back_populates="physics_context")
 
 
 class TrainingRun(Base):
@@ -63,9 +65,6 @@ class TrainingRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    cluster_assignments: Mapped[list["ClusterAssignment"]] = relationship(
-        back_populates="run", cascade="all, delete-orphan"
-    )
     model_artifacts: Mapped[list["ModelArtifact"]] = relationship(
         back_populates="run", cascade="all, delete-orphan"
     )
@@ -86,16 +85,3 @@ class ModelArtifact(Base):
     )
     run: Mapped[TrainingRun] = relationship(back_populates="model_artifacts")
 
-
-class ClusterAssignment(Base):
-    """An unsupervised cluster ID assigned to a file for a given run."""
-
-    __tablename__ = "cluster_assignments"
-    __table_args__ = (UniqueConstraint("training_run_id", "audio_file_id"),)
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    training_run_id: Mapped[int] = mapped_column(ForeignKey("training_runs.id"), nullable=False)
-    audio_file_id: Mapped[int] = mapped_column(ForeignKey("audio_files.id"), nullable=False)
-    cluster_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    run: Mapped[TrainingRun] = relationship(back_populates="cluster_assignments")
-    audio_file: Mapped[AudioFile] = relationship(back_populates="cluster_assignments")

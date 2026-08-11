@@ -1,18 +1,18 @@
-"""Deterministic discovery and first-pair decoding for PCM16 WAV input."""
+"""Deterministic discovery and first-pair decoding for WAV input."""
 
 from hashlib import sha256
 from pathlib import Path
 import subprocess
-import wave
 
 import numpy as np
+from scipy.io import wavfile
 
 from .models import AudioSample
 from .preprocessor import AudioPreprocessor
 
 
 class WavReader:
-    """Read PCM16 WAV files as their first channel pair, channel-first."""
+    """Read WAV files as their first channel pair, channel-first."""
 
     def __init__(self, preprocessor: AudioPreprocessor) -> None:
         self.preprocessor = preprocessor
@@ -27,7 +27,7 @@ class WavReader:
         )
 
     def read(self, path: Path) -> AudioSample:
-        """Decode a PCM16 stereo WAV through FFmpeg."""
+        """Decode a stereo WAV through FFmpeg."""
         sample_rate, frames = self._header(path)
         decoded = self._decode(path, sample_rate)
         return AudioSample(
@@ -41,25 +41,19 @@ class WavReader:
 
     @staticmethod
     def read_full_48khz(path: Path) -> np.ndarray:
-        """Decode one validated stereo PCM16 source at the cVAE's 48 kHz rate."""
+        """Decode one validated stereo source at the cVAE's 48 kHz rate."""
         WavReader._header(path)
         return WavReader._decode(path, 48_000)
 
     @staticmethod
     def _header(path: Path) -> tuple[int, int]:
-        with wave.open(str(path), "rb") as source:
-            channels = source.getnchannels()
-            sample_width = source.getsampwidth()
-            sample_rate = source.getframerate()
-            frames = source.getnframes()
-            compression = source.getcomptype()
-        if compression != "NONE":
-            raise ValueError("only uncompressed PCM WAV files are supported")
-        if channels < 2:
+        try:
+            sample_rate, data = wavfile.read(path)
+        except (OSError, ValueError) as error:
+            raise ValueError("invalid WAV file") from error
+        if data.ndim != 2 or data.shape[1] < 2:
             raise ValueError("at least two audio channels are required")
-        if sample_width != 2:
-            raise ValueError("only PCM16 WAV files are supported")
-        return sample_rate, frames
+        return sample_rate, data.shape[0]
 
     @staticmethod
     def _decode(path: Path, sample_rate: int) -> np.ndarray:

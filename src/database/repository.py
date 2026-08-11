@@ -2,8 +2,6 @@
 
 from datetime import datetime, timezone
 from hashlib import sha256
-from math import isfinite
-from numbers import Real
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -14,11 +12,11 @@ from data_manip.models import AudioSample
 
 from .models import (
     AudioFile,
-    ClusterAssignment,
-    ConditionMetadata,
     ModelArtifact,
+    PhysicsContext,
     TrainingRun,
 )
+from physics.context import PhysicsContext as GeneratedPhysicsContext
 
 
 class TrainingRepository:
@@ -71,43 +69,38 @@ class TrainingRepository:
         self.session.commit()
         return audio
 
-    def upsert_condition_metadata(
-        self,
-        audio_file: AudioFile,
-        condition_values: Iterable[Real],
-        defect_type: str,
-    ) -> ConditionMetadata:
-        """Store ordered cVAE conditions and a file-level defect label."""
-        values = list(condition_values)
-        if not values or any(
-            isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value)
-            for value in values
-        ):
-            raise ValueError("condition values must be non-empty finite numbers")
-        if not isinstance(defect_type, str) or not defect_type.strip():
-            raise ValueError("defect type must be nonblank")
-
-        metadata = self.get_condition_metadata(audio_file)
+    def upsert_physics_context(
+        self, audio_file: AudioFile, context: GeneratedPhysicsContext
+    ) -> PhysicsContext:
+        """Store one derived, label-free physics context per source file."""
+        metadata = self.get_physics_context(audio_file)
         if metadata is None:
-            metadata = ConditionMetadata(audio_file_id=audio_file.id)
+            metadata = PhysicsContext(audio_file_id=audio_file.id)
             self.session.add(metadata)
-        metadata.condition_values = [float(value) for value in values]
-        metadata.defect_type = defect_type.strip()
+        count = int(context.modal_mask.sum().item())
+        active = context.modal_features[:count].detach().cpu().tolist()
+        metadata.sensor_distance_m = context.sensor_distance_m
+        metadata.diameter_mm = context.diameter_mm
+        metadata.thickness_mm = context.thickness_mm
+        metadata.tau_hat_seconds = context.tau_hat_seconds
+        metadata.modal_bands_hz = [[float(row[0]), float(row[1])] for row in active]
+        metadata.modal_delta_a_db = [float(row[2]) for row in active]
+        metadata.modal_coherence = [float(row[3]) for row in active]
         self.session.commit()
         return metadata
 
-    def get_condition_metadata(self, audio_file: AudioFile) -> ConditionMetadata | None:
-        """Retrieve cVAE metadata associated with one source audio file."""
+    def get_physics_context(self, audio_file: AudioFile) -> PhysicsContext | None:
+        """Retrieve the derived context associated with one source audio file."""
         return self.session.scalar(
-            select(ConditionMetadata).where(ConditionMetadata.audio_file_id == audio_file.id)
+            select(PhysicsContext).where(PhysicsContext.audio_file_id == audio_file.id)
         )
 
-    def conditioned_audio_files(self) -> list[tuple[AudioFile, ConditionMetadata]]:
-        """Return only persisted sources that are ready for conditioned training."""
+    def physics_audio_files(self) -> list[tuple[AudioFile, PhysicsContext]]:
+        """Return only ingested sources with deterministic physics contexts."""
         return list(
             self.session.execute(
-                select(AudioFile, ConditionMetadata)
-                .join(ConditionMetadata, ConditionMetadata.audio_file_id == AudioFile.id)
+                select(AudioFile, PhysicsContext)
+                .join(PhysicsContext, PhysicsContext.audio_file_id == AudioFile.id)
                 .where(AudioFile.status == "ingested")
                 .order_by(AudioFile.id)
             ).tuples()
@@ -149,25 +142,3 @@ class TrainingRepository:
         self.session.add(artifact)
         self.session.commit()
         return artifact
-
-    def save_assignments(
-        self, run: TrainingRun, assignments: Mapping[int, int]
-    ) -> None:
-        """Persist one cluster label per audio file for this training run."""
-        for audio_file_id, cluster_id in assignments.items():
-            assignment = self.session.scalar(
-                select(ClusterAssignment).where(
-                    ClusterAssignment.training_run_id == run.id,
-                    ClusterAssignment.audio_file_id == audio_file_id,
-                )
-            )
-            if assignment is None:
-                assignment = ClusterAssignment(
-                    training_run_id=run.id,
-                    audio_file_id=audio_file_id,
-                    cluster_id=cluster_id,
-                )
-                self.session.add(assignment)
-            else:
-                assignment.cluster_id = cluster_id
-        self.session.commit()

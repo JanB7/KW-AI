@@ -53,7 +53,7 @@ def test_installed_distribution_imports_and_loads_cli_outside_checkout(
             not in (checkout, checkout_source, os.path.normcase(installed))
         ]
 
-        for module_name in ("data_manip", "database", "nn", "ml", "pipeline"):
+        for module_name in ("data_manip", "database", "nn", "physics", "pipeline"):
             module = importlib.import_module(module_name)
             assert os.path.normcase(module.__file__).startswith(
                 os.path.normcase(installed)

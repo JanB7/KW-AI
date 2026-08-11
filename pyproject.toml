@@ -14,9 +14,10 @@ dependencies = [
     "SQLAlchemy>=2.0",
     "psycopg[binary]>=3.1",
     "torch>=2.2",
-    "scikit-learn>=1.4",
-    "torchaudio>=2.11.0",
+    "tensorboard>=2.16",
     "optuna>=4.9.0",
+    "scikit-learn>=1.9.0",
+    "torchaudio>=2.11.0",
 ]
 
 [project.scripts]
@@ -28,12 +29,14 @@ pythonpath = ["src"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["data_manip*", "database*", "ml*", "nn*"]
+include = ["data_manip*", "database*", "nn*", "physics*"]
 
 [tool.setuptools]
 py-modules = ["cli", "pipeline"]
 
 [dependency-groups]
 dev = [
+    "pandas-stubs>=3.0.5.260730",
     "pytest>=9.1.1",
+    "scipy-stubs>=1.17.1.5",
 ]

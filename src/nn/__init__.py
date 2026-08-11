@@ -1,31 +1,10 @@
-"""PyTorch components for baseline variational autoencoder training."""
+"""PyTorch components for one physics-conditioned CVAE pipeline."""
 
-from .model import VAE, vae_loss
-from .trainer import StereoAudioDataset, TrainerConfig, TrainingResult, VAETrainer
-from .cvae import (
-    BetaWarmup,
-    CVAELoss,
-    CVAEOutput,
-    ConditionalVAE,
-    FiLMResidualBlock,
-    SpectralFeatureExtractor,
-    conditional_vae_loss,
-    gaussian_kl_divergence,
-)
+from .unified import CVAELoss, CVAEOutput, PhysicsContextEncoder, UnifiedCVAE, conditional_vae_loss
+from .unified_trainer import UnifiedSource, UnifiedTrainer, UnifiedTrainerConfig, UnifiedTrainingResult
 
 __all__ = [
-    "StereoAudioDataset",
-    "SpectralFeatureExtractor",
-    "TrainerConfig",
-    "TrainingResult",
-    "VAE",
-    "VAETrainer",
-    "BetaWarmup",
-    "CVAELoss",
-    "CVAEOutput",
-    "ConditionalVAE",
-    "FiLMResidualBlock",
+    "CVAELoss", "CVAEOutput", "PhysicsContextEncoder", "UnifiedCVAE",
+    "UnifiedSource", "UnifiedTrainer", "UnifiedTrainerConfig", "UnifiedTrainingResult",
     "conditional_vae_loss",
-    "gaussian_kl_divergence",
-    "vae_loss",
 ]

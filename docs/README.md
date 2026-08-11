@@ -1,137 +1,78 @@
-# Audio VAE training framework
+# Physics-conditioned acoustic CVAE
 
-This CLI recursively reads uncompressed stereo PCM16 WAV files in deterministic
-path order, uses FFmpeg to decode them to float32, preserves each input as
-`(2, frames)`, trains a plain PyTorch VAE, and clusters the latent embeddings
-with K-Means. PostgreSQL tracks source metadata, runs, model artifacts, and
-cluster assignments; raw audio arrays are never stored in the database.
+This project trains one native-PyTorch conditional VAE on complete five-second,
+48 kHz stereo acquisitions. The model learns reconstruction and a conditional
+latent distribution without defect labels. A frozen downstream Torch K-Means
+stage creates two pseudo-clusters, then a BCE classifier approximates those
+clusters. Its positive output means *anomalous cluster*, not a validated defect.
 
 ## Requirements
 
-- Python 3.11 or newer with the project dependencies installed
-- FFmpeg available as `ffmpeg` on `PATH`
-- A PostgreSQL database reachable through a SQLAlchemy psycopg URL
+- Python 3.11+
+- FFmpeg on `PATH`
+- PostgreSQL through a SQLAlchemy psycopg URL
+- PyTorch and TensorBoard, installed from the project dependencies
 
-Set the database URL in the environment:
+## Required physics inputs
 
-```powershell
-$env:DATABASE_URL = "postgresql+psycopg://user:password@localhost:5432/audio_training"
+Field notes must contain one row per WAV filename stem:
+
+```csv
+meas_id,distance_1_2,diameter_mm,thickness_mm
+recording-1,250,500,10
 ```
 
-The database user must be allowed to create and update the framework tables.
-The application creates missing tables at startup.
+The modes CSV contains exactly one geometry-matched row with explicit modal
+frequency pairs:
 
-## Run training
-
-The default input directory is `data`, the default checkpoint directory is
-`artifacts`, and one child process performs the complete pipeline:
-
-```powershell
-.venv\Scripts\python.exe main.py train --input-dir data --epochs 10 --clusters 4
+```csv
+diameter_mm,thickness_mm,mode_1_start_hz,mode_1_end_hz,mode_2_start_hz,mode_2_end_hz
+500,10,100,1000,1000,3000
 ```
 
-The database URL may instead be passed with `--database-url`. Available options
-are:
+The versioned physics JSON supplies calibrated propagation limits:
 
-```text
---input-dir PATH       WAV directory (default: data)
---database-url URL     PostgreSQL URL (fallback: DATABASE_URL)
---output-dir PATH      checkpoint directory (default: artifacts)
---epochs N             training epochs (default: 10)
---batch-size N         VAE batch size (default: 32)
---latent-dim N         latent vector width (default: 8)
---clusters N           K-Means cluster count (default: 4)
---frames N             frames retained per channel (default: 44100)
+```json
+{
+  "min_wave_velocity": 1000.0,
+  "max_wave_velocity": 6000.0,
+  "gcc_tolerance_seconds": 0.001
+}
 ```
 
-Only uncompressed PCM16 WAVs with at least two channels are accepted. FFmpeg
-keeps channels 1 and 2 and drops any later channels (never downmixes), then
-decodes to channel-first float32 `(2, frames)` before padding or truncation. A
-malformed file is recorded as failed and skipped; valid files later in the
-directory are still processed. A run fails if there are no valid files or fewer
-valid files than requested clusters.
+Optional fields include `max_modes`, `welch_length`, and `welch_hop`. The
+pipeline rejects missing geometry, unmatched modes, invalid bands, or physics
+configuration that excludes all valid GCC-PHAT lags.
 
-## Pipeline and persisted data
+## Train
 
-The child process executes these stages in order:
-
-1. Discover and decode WAV files, then upsert successful source metadata.
-2. Train the plain VAE with a batched `(N, 2, frames)` input.
-3. Save the checkpoint and its artifact metadata.
-4. Extract latent means and cluster them with deterministic K-Means.
-5. Save cluster assignments and complete the training run.
-
-`audio_files` tracks file paths, hashes, audio metadata, and ingestion status.
-`training_runs` tracks configuration and lifecycle state. `model_artifacts`
-tracks checkpoints, and `cluster_assignments` links derived labels to files and
-runs.
-
-The `train` command remains the baseline VAE/K-Means workflow. The `cvae-tune`
-command runs the conditioned model only; it does not alter traditional ML.
-
-## Conditioned cVAE metadata
-
-Before cVAE training, associate every `audio_files` row with one
-`condition_metadata` row through
-`TrainingRepository.upsert_condition_metadata(audio_file, values, defect_type)`.
-`values` is a non-empty, ordered sequence of finite numbers and `defect_type` is
-the file-level class name. Keep the value order identical for every file because
-that order defines the metadata vector consumed by FiLM and the conditional
-prior. `TrainingRepository.get_condition_metadata(audio_file)` retrieves the
-record. PostgreSQL stores only these numeric values and the label, never the raw
-audio array.
-
-The conditioned window API expects full-file, channel-first float32 stereo at
-48 kHz. Training files are shuffled by source while windows from each file stay
-chronological. Supported window durations are 100, 200, 500, 1000, 2000, and
-5000 ms, with hop ratios 0.25, 0.5, or 0.75.
-
-Augmentation is applied to the complete training file before windowing:
-
-- shared noise preserves the relationship between the two channels;
-- pitch-preserving time stretch is shared and scales conditioned
-  time-of-flight; and
-- differential integer channel jitter changes the measured inter-channel delay
-  and updates time-of-flight accordingly.
-
-Validation files are never augmented, and source identities are kept disjoint
-between training and validation.
-
-The cVAE ingresses each window as paired stereo `(2, frames)` and derives
-cross-channel coherence before temporal modeling. A unidirectional GRU then
-processes chronological windows within one source; its state is reset before
-the next randomized source, preventing cross-file leakage. HPO includes GRU
-hidden width and layer count alongside the existing cVAE settings.
-
-## Run a resumable cVAE study
-
-After metadata is present, run the 30-trial PostgreSQL-backed study. The names
-must match the persisted numeric value order and include `tof_seconds`:
-
-```powershell
-.venv\Scripts\python.exe main.py cvae-tune `
-  --database-url $env:DATABASE_URL `
-  --condition-names tof_seconds,temperature,distance_m `
-  --output-dir artifacts\cvae
+```bash
+python main.py train \
+  --database-url "$DATABASE_URL" \
+  --input-dir data \
+  --field-notes-csv field_notes.csv \
+  --modes-csv modes.csv \
+  --physics-config physics.json \
+  --output-dir artifacts
 ```
 
-The same study name and PostgreSQL storage URL resume the existing study.
-Optuna uses a median pruner and searches the declared duration, hop,
-architecture depth, metadata FiLM placement/balance/fusion, loss-weight,
-learning-rate, and augmentation choices. KL warmup is 10%, 20%, or 30% of the
-actual optimizer updates for that trial. Long windows reduce the effective batch
-size before decoder expansion. Each trial
-checkpoint persists the selected configuration, training-split condition
-normalization, label map, model weights, epoch metrics, and ordered validation
-window scores.
+The command stores source metadata, then upserts a Python-SQLAlchemy
+`physics_contexts` row containing geometry, GCC-PHAT delay, modal attenuation,
+and modal coherence. It makes a deterministic, whole-file 80/20 split; no
+window from a test file enters CVAE, normalization, K-Means, or classifier
+fitting.
 
-The reported validation metric is macro F1 after Hann-weighted aggregation to
-one prediction per source file. Window scores remain ordered for inspection,
-but they are not validated spatial event locations and must not be interpreted
-as event-level detection or localization accuracy.
+The CVAE uses 100 ms windows with a 25 ms hop, raw and native-STFT features,
+FiLM physics conditioning, and a causal GRU. Its loss is reconstruction plus
+KL warmup only. The checkpoint includes model state, normalizers, anomaly-score
+state, K-Means centroids/orientation, classifier state, and evaluation summary.
 
-## Tests
+Start TensorBoard for the single run directory:
 
-```powershell
-.venv\Scripts\python.exe -m pytest src\tests -v
+```bash
+tensorboard --logdir artifacts/tensorboard
 ```
+
+It logs context validity, CVAE reconstruction/KL, latent distributions,
+anomaly-score distributions, K-Means orientation, and pseudo-label classifier
+agreement.
